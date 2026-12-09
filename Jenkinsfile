@@ -62,10 +62,11 @@ pipeline {
             steps {
                 withCredentials([file(credentialsId: 'k3s-kubeconfig', variable: 'KUBECONFIG')]) {
                     sh '''
-                        kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
+                        kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml -f k8s/hpa.yaml
                         kubectl rollout restart deployment/devsecops-app
                         kubectl rollout status deployment/devsecops-app --timeout=120s
                         kubectl get pods -l app=devsecops-app -o wide
+                        kubectl get hpa devsecops-app-hpa
                     '''
                 }
             }
