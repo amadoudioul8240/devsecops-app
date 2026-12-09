@@ -10,3 +10,9 @@ def test_health():
     client = app.test_client()
     response = client.get("/health")
     assert response.status_code == 200
+
+def test_ui():
+    client = app.test_client()
+    response = client.get("/ui")
+    assert response.status_code == 200
+    assert b"Pipeline DevSecOps" in response.data
