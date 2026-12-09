@@ -33,6 +33,7 @@ def init_db():
                 versions TEXT DEFAULT '',
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS _env_migration_check (ok INTEGER);
 
             CREATE TABLE IF NOT EXISTS cves (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,6 +60,9 @@ def init_db():
             );
             """
         )
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(environments)").fetchall()]
+        if "tools_keywords" not in cols:
+            conn.execute("ALTER TABLE environments ADD COLUMN tools_keywords TEXT DEFAULT ''")
         now = datetime.now(timezone.utc).isoformat()
         conn.execute(
             """
@@ -97,8 +101,12 @@ def normalize_severity(score, raw_sev: str = "") -> str:
 def fetch_osv_for_component(component: str) -> list[dict]:
     findings = []
     queries = [
-        {"package": {"name": component, "ecosystem": "PyPI"}},
         {"package": {"name": component}},
+        {"package": {"name": component, "ecosystem": "PyPI"}},
+        {"package": {"name": component, "ecosystem": "npm"}},
+        {"package": {"name": component, "ecosystem": "Go"}},
+        {"package": {"name": component, "ecosystem": "crates.io"}},
+        {"package": {"name": component, "ecosystem": "Maven"}},
     ]
     for payload in queries:
         try:
@@ -206,7 +214,12 @@ def sync_cves_for_user(username: str) -> dict:
         if not env:
             return {"synced": 0, "error": "Environnement utilisateur introuvable"}
 
-        components = parse_csv_items(env["packages"])
+        tools_raw = env["tools_keywords"] if "tools_keywords" in env.keys() else ""
+        components = (
+            parse_csv_items(env["packages"])
+            + parse_csv_items(tools_raw)
+            + parse_csv_items(env["versions"] if "versions" in env.keys() else "")
+        )
         if env["os_name"]:
             components.append(env["os_name"].strip().lower())
 
@@ -216,7 +229,7 @@ def sync_cves_for_user(username: str) -> dict:
                 seen_comp.append(c)
 
         collected = []
-        for comp in seen_comp[:6]:
+        for comp in seen_comp[:15]:
             collected.extend(fetch_osv_for_component(comp))
             collected.extend(fetch_nvd_for_keyword(comp))
 
@@ -387,9 +400,6 @@ def render_shell(active_nav: str, page_title: str, page_subtitle: str, body_html
         <a class="nav-link {'active' if active_nav == 'ui' else ''}" href="/ui">Vue d'ensemble</a>
         <a class="nav-link {'active' if active_nav == 'cves' else ''}" href="/cves?username={current_user}">Vulnérabilités CVE</a>
         <a class="nav-link {'active' if active_nav == 'env' else ''}" href="/env?username={current_user}">Mon Environnement</a>
-        <div class="nav-group-label">Endpoints API</div>
-        <a class="nav-link" href="/" target="_blank">Accueil JSON (/)</a>
-        <a class="nav-link" href="/health" target="_blank">Santé (/health)</a>
       </div>
       <div class="sidebar-footer">
         Profil actif : <strong>{current_user}</strong><br/>
@@ -482,20 +492,22 @@ def env_page():
             env_name = (request.form.get("env_name") or "Environnement").strip()
             os_name = (request.form.get("os_name") or "").strip()
             packages = (request.form.get("packages") or "").strip()
+            tools_keywords = (request.form.get("tools_keywords") or "").strip()
             versions = (request.form.get("versions") or "").strip()
             now = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 """
-                INSERT INTO environments (username, env_name, os_name, packages, versions, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO environments (username, env_name, os_name, packages, tools_keywords, versions, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(username) DO UPDATE SET
                     env_name = excluded.env_name,
                     os_name = excluded.os_name,
                     packages = excluded.packages,
+                    tools_keywords = excluded.tools_keywords,
                     versions = excluded.versions,
                     updated_at = excluded.updated_at
                 """,
-                (username, env_name, os_name, packages, versions, now),
+                (username, env_name, os_name, packages, tools_keywords, versions, now),
             )
             return redirect(url_for("cves_page", username=username))
         env_row = conn.execute("SELECT * FROM environments WHERE username = ?", (username,)).fetchone()
@@ -504,6 +516,7 @@ def env_page():
     e_val = env_row["env_name"] if env_row else "Prod-Web-Linux"
     o_val = env_row["os_name"] if env_row else ""
     p_val = env_row["packages"] if env_row else "flask, openssl"
+    t_val = (env_row["tools_keywords"] if (env_row and "tools_keywords" in env_row.keys()) else "")
     v_val = env_row["versions"] if env_row else ""
 
     body = f"""
@@ -521,6 +534,8 @@ def env_page():
         <input id="os_name" name="os_name" type="text" class="form-input" value="{o_val}" placeholder="Ex: Ubuntu 22.04, Debian 12" />
         <label for="packages">Composants / packages surveillés (séparés par des virgules)</label>
         <input id="packages" name="packages" type="text" class="form-input" value="{p_val}" placeholder="Ex: flask, requests, openssl, nginx" required />
+        <label for="tools_keywords">Autres outils, services, frameworks ou mots-clés (séparés par des virgules)</label>
+        <input id="tools_keywords" name="tools_keywords" type="text" class="form-input" value="{t_val}" placeholder="Ex: jenkins, sonarqube, docker, kubernetes, postgresql, redis, react" />
         <label for="versions">Versions de référence (optionnel, séparées par des virgules)</label>
         <input id="versions" name="versions" type="text" class="form-input" value="{v_val}" placeholder="Ex: 3.0, 1.1.1" />
         <div style="margin-top: 1.35rem; display:flex; gap:0.65rem;">
@@ -548,9 +563,14 @@ def cves_page():
             username = users[0]["username"]
             active_env = users[0]
 
-        allowed_components = parse_csv_items(active_env["packages"]) if active_env else []
-        if active_env and active_env["os_name"]:
-            allowed_components.append(active_env["os_name"].strip().lower())
+        allowed_components = []
+        if active_env:
+            allowed_components.extend(parse_csv_items(active_env["packages"]))
+            if "tools_keywords" in active_env.keys():
+                allowed_components.extend(parse_csv_items(active_env["tools_keywords"]))
+            if active_env["os_name"]:
+                allowed_components.append(active_env["os_name"].strip().lower())
+            allowed_components = list(dict.fromkeys(allowed_components))
 
         base_query = """
             SELECT c.*, COALESCE(ucs.status, 'NOUVEAU') AS status,
