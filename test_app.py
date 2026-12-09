@@ -19,7 +19,8 @@ def test_ui():
     client = app_module.app.test_client()
     response = client.get("/ui")
     assert response.status_code == 200
-    assert b"Pipeline DevSecOps" in response.data
+    assert b"SecOps CVE Platform" in response.data
+    assert b"DevSecOps" in response.data
 
 
 def test_env_sync_filter_and_admin_status(tmp_path, monkeypatch):
