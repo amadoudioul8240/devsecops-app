@@ -21,7 +21,9 @@ pipeline {
 
         stage('3. Analyse SonarQube') {
             steps {
-                sh 'sonar-scanner'
+                withCredentials([string(credentialsId: 'sonarqube-token', variable: 'SONAR_TOKEN')]) {
+                    sh 'sonar-scanner -Dsonar.token="${SONAR_TOKEN}"'
+                }
             }
         }
 
