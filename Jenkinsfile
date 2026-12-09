@@ -75,6 +75,18 @@ pipeline {
         }
     }
 
+stage('8. Déploiement Kubernetes') {
+        steps {
+            withCredentials([file(credentialsId: 'k3s-kubeconfig', variable: 'KUBECONFIG')]) {
+                sh '''
+                    kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
+                    kubectl rollout restart deployment/devsecops-app
+                    kubectl rollout status deployment/devsecops-app --timeout=120s
+                    kubectl get pods -l app=devsecops-app -o wide
+                '''
+            }
+        }
+    }
     post {
         always {
             sh "docker rmi ${IMAGE_NAME}:${IMAGE_TAG} ${IMAGE_NAME}:latest || true"
